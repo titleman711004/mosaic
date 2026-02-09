@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>馬賽克工具 - Titleman Cloud</title>
+    <style>
+        :root { --primary-color: #007bff; --success-color: #28a745; --bg-color: #1a1a1a; }
+        body { font-family: sans-serif; background: var(--bg-color); color: #eee; margin: 0; padding: 20px; min-height: 100vh; display: flex; flex-direction: column; align-items: center; }
+        
+        h2 { margin-bottom: 10px; }
+
+        .main-layout { display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 1000px; align-items: center; }
+
+        /* 電腦版並排 */
+        @media (min-width: 768px) {
+            .main-layout { flex-direction: row; align-items: flex-start; justify-content: center; }
+            .canvas-container { width: 600px !important; height: 600px !important; max-width: 600px !important; }
+            .controls { max-width: 320px !important; }
+        }
+
+        .canvas-container { 
+            position: relative; box-shadow: 0 10px 30px rgba(0,0,0,0.6); touch-action: none; 
+            border: 2px solid #444; background: #000; overflow: hidden; 
+            width: 100%; max-width: 350px; aspect-ratio: 1/1; border-radius: 8px;
+        }
+
+        canvas { display: block; cursor: crosshair; width: 100%; height: 100%; }
+
+        .controls { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 350px; }
+        
+        /* 縮放按鈕特別強化 */
+        .zoom-group { display: flex; gap: 10px; background: #333; padding: 10px; border-radius: 10px; align-items: center; justify-content: space-around; }
+        .zoom-btn { 
+            flex: 1; background: #555 !important; color: white !important; 
+            padding: 10px !important; border-radius: 5px !important; 
+            font-size: 14px !important; cursor: pointer; border: 1px solid #777;
+        }
+        .zoom-btn:active { background: #777 !important; }
+
+        .hint { font-size: 13px; color: #bbb; background: #333; padding: 15px; border-radius: 10px; line-height: 1.6; border-left: 4px solid var(--primary-color); }
+        .brush-panel { background: #333; padding: 15px; border-radius: 10px; }
+        
+        button, .upload-label { 
+            background: var(--primary-color); color: white; padding: 14px; border: none; 
+            border-radius: 8px; text-align: center; cursor: pointer; font-size: 16px; font-weight: bold; 
+        }
+        #downloadBtn { background: var(--success-color); }
+        #resetBtn { background: #666; }
+        input[type="file"] { display: none; }
+        input[type="range"] { width: 100%; margin-top: 10px; cursor: pointer; }
+
+        footer { margin-top: 40px; padding: 20px; color: #666; font-size: 14px; text-align: center; width: 100%; }
+    </style>
+</head>
+<body>
+
+    <h2>馬賽克塗鴉工具</h2>
+
+    <div class="main-layout">
+        <div class="canvas-container">
+            <canvas id="mainCanvas"></canvas>
+        </div>
+
+        <div class="controls">
+            <div class="hint">
+                <b>操作指南：</b><br>
+                • <b>左鍵</b>：塗鴉馬賽克<br>
+                • <b>右鍵</b>：按住並拖拽移動圖片<br>
+                • <b>手機</b>：單指塗鴉 / 兩指縮放
+            </div>
+
+            <div class="zoom-group">
+                <span style="font-size: 14px; font-weight: bold;">圖片縮放：</span>
+                <button id="zoomInBtn" class="zoom-btn">➕ 放大</button>
+                <button id="zoomOutBtn" class="zoom-btn">➖ 縮小</button>
+            </div>
+
+            <div class="brush-panel">
+                <span>筆刷大小</span>
+                <input type="range" id="brushRange" min="5" max="80" value="25">
+            </div>
+
+            <label for="upload" class="upload-label">1. 上傳圖片</label>
+            <input type="file" id="upload" accept="image/*">
+            
+            <button id="resetBtn">清除所有塗鴉</button>
+            <button id="downloadBtn">2. 下載處理後圖片</button>
+        </div>
+    </div>
+
+    <footer>Copyright © Titleman Cloud</footer>
+
+    <script>
+        const canvas = document.getElementById('mainCanvas');
+        const ctx = canvas.getContext('2d');
+        const upload = document.getElementById('upload');
+        const downloadBtn = document.getElementById('downloadBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const brushRange = document.getElementById('brushRange');
+        const zoomInBtn = document.getElementById('zoomInBtn');
+        const zoomOutBtn = document.getElementById('zoomOutBtn');
+
+        let img = new Image();
+        let mosaicCanvas = document.createElement('canvas');
+        let maskCanvas = document.createElement('canvas');
+        let mCtx = maskCanvas.getContext('2d');
+        
+        let imgX = 0, imgY = 0, imgScale = 1;
+        let isDrawing = false; 
+        let isMoving = false;  
+        let lastMousePos = { x: 0, y: 0 };
+        let lastTouchDist = 0;
+
+        function initCanvasSize() {
+            const size = window.innerWidth >= 768 ? 600 : 350;
+            canvas.width = size;
+            canvas.height = size;
+            render();
+        }
+        window.addEventListener('resize', initCanvasSize);
+        initCanvasSize();
+
+        function render() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = "#222";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (img.src) {
+                ctx.save();
+                ctx.translate(imgX, imgY);
+                ctx.scale(imgScale, imgScale);
+                ctx.drawImage(img, 0, 0);
+                
+                let tempCanvas = document.createElement('canvas');
+                tempCanvas.width = img.width;
+                tempCanvas.height = img.height;
+                let tCtx = tempCanvas.getContext('2d');
+                tCtx.drawImage(maskCanvas, 0, 0);
+                tCtx.globalCompositeOperation = 'source-in';
+                tCtx.drawImage(mosaicCanvas, 0, 0);
+                
+                ctx.drawImage(tempCanvas, 0, 0);
+                ctx.restore();
+            }
+        }
+
+        function createMosaic(sourceImg) {
+            const size = 15;
+            mosaicCanvas.width = sourceImg.width;
+            mosaicCanvas.height = sourceImg.height;
+            const msCtx = mosaicCanvas.getContext('2d');
+            msCtx.drawImage(sourceImg, 0, 0, sourceImg.width / size, sourceImg.height / size);
+            msCtx.imageSmoothingEnabled = false;
+            msCtx.drawImage(mosaicCanvas, 0, 0, sourceImg.width / size, sourceImg.height / size, 0, 0, sourceImg.width, sourceImg.height);
+        }
+
+        function getImgCoords(ex, ey) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: (ex - rect.left - imgX) / imgScale,
+                y: (ey - rect.top - imgY) / imgScale
+            };
+        }
+
+        function drawMask(x, y) {
+            if (!img.src) return;
+            mCtx.fillStyle = "black";
+            mCtx.beginPath();
+            mCtx.arc(x, y, brushRange.value / imgScale, 0, Math.PI * 2);
+            mCtx.fill();
+        }
+
+        // --- 縮放功能 (按鈕式) ---
+        function doZoom(factor) {
+            if (!img.src) return;
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+            imgX = centerX - (centerX - imgX) * factor;
+            imgY = centerY - (centerY - imgY) * factor;
+            imgScale *= factor;
+            render();
+        }
+        zoomInBtn.onclick = (e) => { e.preventDefault(); doZoom(1.25); };
+        zoomOutBtn.onclick = (e) => { e.preventDefault(); doZoom(0.8); };
+
+        // --- 滑鼠事件 (左鍵畫畫，右鍵移動) ---
+        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (!img.src) return;
+            lastMousePos = { x: e.clientX, y: e.clientY };
+            if (e.button === 0) { 
+                isDrawing = true;
+                const pos = getImgCoords(e.clientX, e.clientY);
+                drawMask(pos.x, pos.y);
+            } else if (e.button === 2) { 
+                isMoving = true;
+                canvas.style.cursor = 'grabbing';
+            }
+            render();
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (isDrawing) {
+                const pos = getImgCoords(e.clientX, e.clientY);
+                drawMask(pos.x, pos.y);
+                render();
+            } else if (isMoving) {
+                imgX += e.clientX - lastMousePos.x;
+                imgY += e.clientY - lastMousePos.y;
+                lastMousePos = { x: e.clientX, y: e.clientY };
+                render();
+            }
+        });
+
+        window.addEventListener('mouseup', () => { isDrawing = false; isMoving = false; canvas.style.cursor = 'crosshair'; });
+
+        // --- 觸控事件 (手機版兩指縮放) ---
+        canvas.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) {
+                isDrawing = true;
+                const pos = getImgCoords(e.touches[0].clientX, e.touches[0].clientY);
+                drawMask(pos.x, pos.y);
+            } else if (e.touches.length === 2) {
+                isDrawing = false;
+                lastTouchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+            }
+            render();
+        }, {passive: false});
+
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            if (e.touches.length === 1 && isDrawing) {
+                const pos = getImgCoords(e.touches[0].clientX, e.touches[0].clientY);
+                drawMask(pos.x, pos.y);
+            } else if (e.touches.length === 2) {
+                const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+                const zoom = dist / lastTouchDist;
+                const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                const rect = canvas.getBoundingClientRect();
+                const cx = midX - rect.left;
+                const cy = midY - rect.top;
+
+                imgX = cx - (cx - imgX) * zoom;
+                imgY = cy - (cy - imgY) * zoom;
+                imgScale *= zoom;
+                lastTouchDist = dist;
+            }
+            render();
+        }, {passive: false});
+
+        canvas.addEventListener('touchend', () => { isDrawing = false; lastTouchDist = 0; });
+
+        // --- 檔案處理 ---
+        upload.onchange = (e) => {
+            const file = e.target.files[0];
+            if(!file) return;
+            const reader = new FileReader();
+            reader.onload = (f) => {
+                img.onload = () => {
+                    const ratio = Math.min(canvas.width / img.width, canvas.height / img.height);
+                    imgScale = ratio;
+                    imgX = (canvas.width - img.width * ratio) / 2;
+                    imgY = (canvas.height - img.height * ratio) / 2;
+                    maskCanvas.width = img.width;
+                    maskCanvas.height = img.height;
+                    mCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+                    createMosaic(img);
+                    render();
+                };
+                img.src = f.target.result;
+            };
+            reader.readAsDataURL(file);
+        };
+
+        resetBtn.onclick = () => {
+            if(confirm("確定清除所有馬賽克？")) {
+                mCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+                render();
+            }
+        };
+
+        downloadBtn.onclick = () => {
+            if (!img.src) return alert("請先上傳圖片");
+            const outCanvas = document.createElement('canvas');
+            outCanvas.width = img.width; outCanvas.height = img.height;
+            const outCtx = outCanvas.getContext('2d');
+            outCtx.drawImage(img, 0, 0);
+            let tCanvas = document.createElement('canvas');
+            tCanvas.width = img.width; tCanvas.height = img.height;
+            let tCtx = tCanvas.getContext('2d');
+            tCtx.drawImage(maskCanvas, 0, 0);
+            tCtx.globalCompositeOperation = 'source-in';
+            tCtx.drawImage(mosaicCanvas, 0, 0);
+            outCtx.drawImage(tCanvas, 0, 0);
+            const link = document.createElement('a');
+            link.download = 'TitlemanCloud_Mosaic.png';
+            link.href = outCanvas.toDataURL('image/png');
+            link.click();
+        };
+    </script>
+</body>
+</html>
